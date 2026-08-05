@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Coal Train</title>
+<style>
+  :root {
+    --bg: #eef2ef;
+    --panel: #e2e8e4;
+    --grid-line: #d3dbd6;
+    --track-bed: #d8ddd3;
+    --text: #4a5a52;
+    --text-soft: #8a978f;
+    --loco-body: #5c7a8a;
+    --loco-dark: #46606d;
+    --loco-window: #cfe0e6;
+    --car-1: #7c9885;
+    --car-2: #9c8768;
+    --car-3: #6d8a96;
+    --car-4: #8a9a72;
+    --coal: #4b4640;
+    --coal-shine: #6e675d;
+    --overlay-bg: rgba(238, 242, 239, 0.94);
+    --button-bg: #6d8a7c;
+    --button-bg-hover: #5c7869;
+    --button-text: #f5f7f5;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    height: 100%;
+    margin: 0;
+    background: var(--bg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Verdana, sans-serif;
+    color: var(--text);
+  }
+
+  body {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    gap: 12px;
+    padding: 16px;
+  }
+
+  h1 {
+    font-size: 1.3rem;
+    font-weight: 600;
+    margin: 0;
+    color: var(--text);
+    letter-spacing: 0.3px;
+  }
+
+  .top-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    max-width: 640px;
+  }
+
+  .status-row {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .car-count {
+    font-size: 0.85rem;
+    color: var(--text-soft);
+    background: var(--panel);
+    padding: 4px 10px;
+    border-radius: 8px;
+  }
+
+  .sound-toggle {
+    font-size: 0.8rem;
+    color: var(--text-soft);
+    background: var(--panel);
+    border: none;
+    padding: 4px 10px;
+    border-radius: 8px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .sound-toggle:hover {
+    background: #d6ddd8;
+  }
+
+  .board-wrap {
+    position: relative;
+    border-radius: 14px;
+    overflow: hidden;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.06);
+    background: var(--track-bed);
+  }
+
+  canvas {
+    display: block;
+  }
+
+  .overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 18px;
+    background: var(--overlay-bg);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.9s ease;
+    text-align: center;
+    padding: 20px;
+  }
+
+  .overlay.visible {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .overlay-message {
+    font-size: 1.25rem;
+    color: var(--text);
+    max-width: 380px;
+    line-height: 1.5;
+  }
+
+  .play-again {
+    font-size: 1.15rem;
+    font-weight: 600;
+    padding: 16px 40px;
+    border-radius: 14px;
+    border: none;
+    background: var(--button-bg);
+    color: var(--button-text);
+    cursor: pointer;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.12);
+  }
+
+  .play-again:hover {
+    background: var(--button-bg-hover);
+  }
+
+  .play-again:focus-visible {
+    outline: 3px solid #b7c9be;
+    outline-offset: 3px;
+  }
+
+  .hint {
+    font-size: 0.8rem;
+    color: var(--text-soft);
+    text-align: center;
+    max-width: 500px;
+  }
+
+  .start-overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    background: var(--overlay-bg);
+    text-align: center;
+    padding: 20px;
+  }
+
+  .start-overlay.hidden {
+    display: none;
+  }
+</style>
+</head>
+<body>
+
+  <div class="top-bar">
+    <h1>Coal Train</h1>
+    <div class="status-row">
+      <span class="car-count" id="carCount">Cars: 1</span>
+      <button class="sound-toggle" id="soundToggle" aria-pressed="false">
+        <span id="soundIcon">🔇</span> Sound
+      </button>
+    </div>
+  </div>
+
+  <div class="board-wrap" id="boardWrap">
+    <canvas id="board"></canvas>
+
+    <div class="start-overlay" id="startOverlay">
+      <div class="overlay-message">Use the arrow keys to drive the train and collect coal.</div>
+      <button class="play-again" id="startButton">Start</button>
+    </div>
+
+    <div class="overlay" id="endOverlay">
+      <div class="overlay-message" id="endMessage">Nice run!</div>
+      <button class="play-again" id="playAgainButton">Play Again</button>
+    </div>
+  </div>
+
+  <p class="hint">Arrow keys to steer. The train can't turn straight back into itself.</p>
+
+<script>
+(function () {
+  "use strict";
+
+  const CELL = 26;
+  const COLS = 22;
+  const ROWS = 18;
+
+  const canvas = document.getElementById("board");
+  const ctx = canvas.getContext("2d");
+  canvas.width = CELL * COLS;
+  canvas.height = CELL * ROWS;
+
+  const carCountEl = document.getElementById("carCount");
+  const endOverlay = document.getElementById("endOverlay");
+  const endMessage = document.getElementById("endMessage");
+  const playAgainButton = document.getElementById("playAgainButton");
+  const startOverlay = document.getElementById("startOverlay");
+  const startButton = document.getElementById("startButton");
+  const soundToggle = document.getElementById("soundToggle");
+  const soundIcon = document.getElementById("soundIcon");
+
+  const carColors = [
+    getCss("--car-1"),
+    getCss("--car-2"),
+    getCss("--car-3"),
+    getCss("--car-4")
+  ];
+
+  function getCss(name) {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  }
+
+  const DIRS = {
+    ArrowUp: { x: 0, y: -1 },
+    ArrowDown: { x: 0, y: 1 },
+    ArrowLeft: { x: -1, y: 0 },
+    ArrowRight: { x: 1, y: 0 }
+  };
+
+  let soundOn = false;
+  let audioCtx = null;
+
+  function ensureAudio() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) audioCtx = new AC();
+    }
+  }
+
+  function playCollectSound() {
+    if (!soundOn) return;
+    ensureAudio();
+    if (!audioCtx) return;
+    const now = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(420, now);
+    osc.frequency.linearRampToValueAtTime(560, now + 0.12);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.07, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start(now);
+    osc.stop(now + 0.26);
+  }
+
+  soundToggle.addEventListener("click", function () {
+    soundOn = !soundOn;
+    soundToggle.setAttribute("aria-pressed", String(soundOn));
+    soundIcon.textContent = soundOn ? "🔊" : "🔇";
+    if (soundOn) ensureAudio();
+  });
+
+  let train, dir, nextDir, coal, running, gameOver, tickMs, tickTimer, started;
+
+  const BASE_TICK = 260;
+  const MIN_TICK = 100;
+  const SPEEDUP_EVERY = 3;
+  const SPEEDUP_AMOUNT = 10;
+
+  function randCell() {
+    return {
+      x: Math.floor(Math.random() * COLS),
+      y: Math.floor(Math.random() * ROWS)
+    };
+  }
+
+  function cellsEqual(a, b) {
+    return a.x === b.x && a.y === b.y;
+  }
+
+  function occupiesTrain(cell) {
+    return train.some(function (seg) { return cellsEqual(seg, cell); });
+  }
+
+  function spawnCoal() {
+    let cell;
+    do {
+      cell = randCell();
+    } while (occupiesTrain(cell));
+    coal = cell;
+  }
+
+  function speedForLength(len) {
+    const steps = Math.floor((len - 1) / SPEEDUP_EVERY);
+    const t = BASE_TICK - steps * SPEEDUP_AMOUNT;
+    return Math.max(MIN_TICK, t);
+  }
+
+  function resetGame() {
+    const startX = Math.floor(COLS / 3);
+    const startY = Math.floor(ROWS / 2);
+    train = [
+      { x: startX, y: startY },
+      { x: startX - 1, y: startY },
+      { x: startX - 2, y: startY }
+    ];
+    dir = { x: 1, y: 0 };
+    nextDir = dir;
+    running = true;
+    gameOver = false;
+    tickMs = speedForLength(train.length);
+    spawnCoal();
+    updateCarCount();
+    endOverlay.classList.remove("visible");
+    draw();
+    scheduleTick();
+  }
+
+  function updateCarCount() {
+    carCountEl.textContent = "Cars: " + train.length;
+  }
+
+  function scheduleTick() {
+    clearTimeout(tickTimer);
+    if (!running) return;
+    tickTimer = setTimeout(function () {
+      step();
+      scheduleTick();
+    }, tickMs);
+  }
+
+  function step() {
+    dir = nextDir;
+    const head = train[0];
+    const newHead = { x: head.x + dir.x, y: head.y + dir.y };
+
+    if (newHead.x < 0 || newHead.x >= COLS || newHead.y < 0 || newHead.y >= ROWS) {
+      return endRun();
+    }
+
+    const willEat = cellsEqual(newHead, coal);
+    const bodyToCheck = willEat ? train : train.slice(0, train.length - 1);
+    if (bodyToCheck.some(function (seg) { return cellsEqual(seg, newHead); })) {
+      return endRun();
+    }
+
+    train.unshift(newHead);
+    if (willEat) {
+      playCollectSound();
+      spawnCoal();
+      tickMs = speedForLength(train.length);
+      updateCarCount();
+    } else {
+      train.pop();
+    }
+
+    draw();
+  }
+
+  function endRun() {
+    running = false;
+    gameOver = true;
+    clearTimeout(tickTimer);
+    endMessage.textContent = "Nice run! The train reached " + train.length + " cars.";
+    setTimeout(function () {
+      endOverlay.classList.add("visible");
+    }, 120);
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    ctx.strokeStyle = getCss("--grid-line");
+    ctx.lineWidth = 1;
+    for (let c = 0; c <= COLS; c++) {
+      ctx.beginPath();
+      ctx.moveTo(c * CELL + 0.5, 0);
+      ctx.lineTo(c * CELL + 0.5, ROWS * CELL);
+      ctx.stroke();
+    }
+    for (let r = 0; r <= ROWS; r++) {
+      ctx.beginPath();
+      ctx.moveTo(0, r * CELL + 0.5);
+      ctx.lineTo(COLS * CELL, r * CELL + 0.5);
+      ctx.stroke();
+    }
+
+    drawCoal();
+
+    for (let i = train.length - 1; i >= 1; i--) {
+      drawCar(train[i], i);
+    }
+    drawLoco(train[0], dir);
+  }
+
+  function drawCoal() {
+    const cx = coal.x * CELL + CELL / 2;
+    const cy = coal.y * CELL + CELL / 2;
+    const r = CELL * 0.28;
+    ctx.fillStyle = getCss("--coal");
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = getCss("--coal-shine");
+    ctx.beginPath();
+    ctx.arc(cx - r * 0.3, cy - r * 0.3, r * 0.32, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function drawCar(seg, index) {
+    const pad = 3;
+    const x = seg.x * CELL + pad;
+    const y = seg.y * CELL + pad;
+    const size = CELL - pad * 2;
+    const color = carColors[index % carColors.length];
+
+    ctx.fillStyle = color;
+    roundRect(ctx, x, y, size, size, 5);
+    ctx.fill();
+
+    ctx.fillStyle = "rgba(255,255,255,0.35)";
+    roundRect(ctx, x + size * 0.15, y + size * 0.15, size * 0.7, size * 0.22, 3);
+    ctx.fill();
+  }
+
+  function drawLoco(seg, direction) {
+    const pad = 2;
+    const x = seg.x * CELL + pad;
+    const y = seg.y * CELL + pad;
+    const size = CELL - pad * 2;
+
+    ctx.fillStyle = getCss("--loco-body");
+    roundRect(ctx, x, y, size, size, 6);
+    ctx.fill();
+
+    const cx = x + size / 2;
+    const cy = y + size / 2;
+    const winSize = size * 0.32;
+    ctx.fillStyle = getCss("--loco-window");
+    ctx.fillRect(cx - winSize / 2, cy - winSize / 2, winSize, winSize);
+
+    ctx.fillStyle = getCss("--loco-dark");
+    const triSize = size * 0.38;
+    ctx.beginPath();
+    if (direction.x === 1) {
+      ctx.moveTo(x + size, y + size * 0.15);
+      ctx.lineTo(x + size, y + size * 0.85);
+      ctx.lineTo(x + size + triSize * 0.6, y + size / 2);
+    } else if (direction.x === -1) {
+      ctx.moveTo(x, y + size * 0.15);
+      ctx.lineTo(x, y + size * 0.85);
+      ctx.lineTo(x - triSize * 0.6, y + size / 2);
+    } else if (direction.y === -1) {
+      ctx.moveTo(x + size * 0.15, y);
+      ctx.lineTo(x + size * 0.85, y);
+      ctx.lineTo(x + size / 2, y - triSize * 0.6);
+    } else {
+      ctx.moveTo(x + size * 0.15, y + size);
+      ctx.lineTo(x + size * 0.85, y + size);
+      ctx.lineTo(x + size / 2, y + size + triSize * 0.6);
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  window.addEventListener("keydown", function (e) {
+    const d = DIRS[e.key];
+    if (!d) return;
+    e.preventDefault();
+    if (!started) return;
+    if (!running) return;
+    if (d.x === -dir.x && d.y === -dir.y && train.length > 1) return;
+    nextDir = d;
+  }, { passive: false });
+
+  playAgainButton.addEventListener("click", function () {
+    resetGame();
+  });
+
+  started = false;
+  startButton.addEventListener("click", function () {
+    started = true;
+    startOverlay.classList.add("hidden");
+    resetGame();
+  });
+
+  train = [{ x: 3, y: 9 }, { x: 2, y: 9 }, { x: 1, y: 9 }];
+  dir = { x: 1, y: 0 };
+  coal = { x: 10, y: 9 };
+  updateCarCount();
+  draw();
+})();
+</script>
+</body>
+</html>
