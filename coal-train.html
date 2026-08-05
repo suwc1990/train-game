@@ -12,15 +12,21 @@
     --track-bed: #d8ddd3;
     --text: #4a5a52;
     --text-soft: #8a978f;
-    --loco-body: #5c7a8a;
-    --loco-dark: #46606d;
-    --loco-window: #cfe0e6;
-    --car-1: #7c9885;
-    --car-2: #9c8768;
-    --car-3: #6d8a96;
-    --car-4: #8a9a72;
-    --coal: #4b4640;
-    --coal-shine: #6e675d;
+    --loco-body: #4c7690;
+    --loco-dark: #33546a;
+    --loco-window: #d8edf4;
+    --loco-accent: #c99a5b;
+    --headlight: #e7c977;
+    --car-1: #4f92a8;
+    --car-2: #bb8a4d;
+    --car-3: #5fa06c;
+    --car-4: #8b7ba0;
+    --wheel: #383f3e;
+    --coupling: #6b7268;
+    --coal: #3d3833;
+    --coal-shine: #7a7167;
+    --spark: #dba758;
+    --smoke: #cdd3cd;
     --overlay-bg: rgba(238, 242, 239, 0.94);
     --button-bg: #6d8a7c;
     --button-bg-hover: #5c7869;
@@ -236,9 +242,18 @@
     getCss("--car-3"),
     getCss("--car-4")
   ];
+  const CAR_TYPES = ["tanker", "hopper", "boxcar", "flatbed"];
 
   function getCss(name) {
     return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  }
+
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  function easeInOutQuad(t) {
+    return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
   }
 
   const DIRS = {
@@ -284,12 +299,40 @@
     if (soundOn) ensureAudio();
   });
 
-  let train, dir, nextDir, coal, running, gameOver, tickMs, tickTimer, started;
+  let train, prevTrain, dir, nextDir, coal, running, gameOver, tickMs, tickTimer, started;
+  let lastStepTime = 0;
+  let sparks = [];
+  let smokePuffs = [];
+  let lastSmokeTime = 0;
 
   const BASE_TICK = 260;
   const MIN_TICK = 100;
   const SPEEDUP_EVERY = 3;
   const SPEEDUP_AMOUNT = 10;
+  const SMOKE_INTERVAL = 950;
+
+  const gridCanvas = document.createElement("canvas");
+  gridCanvas.width = canvas.width;
+  gridCanvas.height = canvas.height;
+  drawGrid(gridCanvas.getContext("2d"));
+
+  function drawGrid(gctx) {
+    gctx.clearRect(0, 0, canvas.width, canvas.height);
+    gctx.strokeStyle = getCss("--grid-line");
+    gctx.lineWidth = 1;
+    for (let c = 0; c <= COLS; c++) {
+      gctx.beginPath();
+      gctx.moveTo(c * CELL + 0.5, 0);
+      gctx.lineTo(c * CELL + 0.5, ROWS * CELL);
+      gctx.stroke();
+    }
+    for (let r = 0; r <= ROWS; r++) {
+      gctx.beginPath();
+      gctx.moveTo(0, r * CELL + 0.5);
+      gctx.lineTo(COLS * CELL, r * CELL + 0.5);
+      gctx.stroke();
+    }
+  }
 
   function randCell() {
     return {
@@ -328,15 +371,19 @@
       { x: startX - 1, y: startY },
       { x: startX - 2, y: startY }
     ];
+    prevTrain = train.map(function (s) { return { x: s.x, y: s.y }; });
     dir = { x: 1, y: 0 };
     nextDir = dir;
     running = true;
     gameOver = false;
     tickMs = speedForLength(train.length);
+    lastStepTime = performance.now();
+    lastSmokeTime = lastStepTime;
+    sparks = [];
+    smokePuffs = [];
     spawnCoal();
     updateCarCount();
     endOverlay.classList.remove("visible");
-    draw();
     scheduleTick();
   }
 
@@ -368,17 +415,19 @@
       return endRun();
     }
 
+    prevTrain = train.map(function (s) { return { x: s.x, y: s.y }; });
+    lastStepTime = performance.now();
+
     train.unshift(newHead);
     if (willEat) {
       playCollectSound();
+      spawnSparks(coal.x, coal.y);
       spawnCoal();
       tickMs = speedForLength(train.length);
       updateCarCount();
     } else {
       train.pop();
     }
-
-    draw();
   }
 
   function endRun() {
@@ -391,30 +440,144 @@
     }, 120);
   }
 
-  function draw() {
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+  function spawnSparks(gx, gy) {
+    const cx = gx * CELL + CELL / 2;
+    const cy = gy * CELL + CELL / 2;
+    const count = 7;
+    for (let i = 0; i < count; i++) {
+      const angle = (Math.PI * 2 * i) / count + Math.random() * 0.4;
+      const speed = 0.02 + Math.random() * 0.018;
+      sparks.push({
+        x: cx,
+        y: cy,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        life: 1,
+        decay: 1 / (380 + Math.random() * 180),
+        radius: 1.6 + Math.random() * 1.4
+      });
+    }
+  }
 
-    ctx.strokeStyle = getCss("--grid-line");
-    ctx.lineWidth = 1;
-    for (let c = 0; c <= COLS; c++) {
-      ctx.beginPath();
-      ctx.moveTo(c * CELL + 0.5, 0);
-      ctx.lineTo(c * CELL + 0.5, ROWS * CELL);
-      ctx.stroke();
+  function updateSparks(dt) {
+    const damp = Math.exp(-dt / 110);
+    for (let i = sparks.length - 1; i >= 0; i--) {
+      const p = sparks[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vx *= damp;
+      p.vy *= damp;
+      p.life -= p.decay * dt;
+      if (p.life <= 0) sparks.splice(i, 1);
     }
-    for (let r = 0; r <= ROWS; r++) {
+  }
+
+  function drawSparks() {
+    for (const p of sparks) {
+      ctx.globalAlpha = Math.max(0, p.life) * 0.85;
+      ctx.fillStyle = getCss("--spark");
       ctx.beginPath();
-      ctx.moveTo(0, r * CELL + 0.5);
-      ctx.lineTo(COLS * CELL, r * CELL + 0.5);
-      ctx.stroke();
+      ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+      ctx.fill();
     }
+    ctx.globalAlpha = 1;
+  }
+
+  function spawnSmoke(cx, cy) {
+    smokePuffs.push({
+      x: cx + (Math.random() - 0.5) * 3,
+      y: cy,
+      vy: -0.014 - Math.random() * 0.006,
+      vx: (Math.random() - 0.5) * 0.01,
+      radius: CELL * 0.16,
+      life: 1,
+      decay: 1 / (1300 + Math.random() * 300)
+    });
+  }
+
+  function updateSmoke(dt) {
+    for (let i = smokePuffs.length - 1; i >= 0; i--) {
+      const p = smokePuffs[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.radius += 0.006 * dt;
+      p.life -= p.decay * dt;
+      if (p.life <= 0) smokePuffs.splice(i, 1);
+    }
+  }
+
+  function drawSmoke() {
+    for (const p of smokePuffs) {
+      ctx.globalAlpha = Math.max(0, p.life) * 0.28;
+      ctx.fillStyle = getCss("--smoke");
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function shade(hex, percent) {
+    const num = parseInt(hex.replace("#", ""), 16);
+    const amt = Math.round(255 * (percent / 100));
+    let r = Math.min(255, Math.max(0, (num >> 16) + amt));
+    let g = Math.min(255, Math.max(0, ((num >> 8) & 0xff) + amt));
+    let b = Math.min(255, Math.max(0, (num & 0xff) + amt));
+    return "#" + (0x1000000 + r * 0x10000 + g * 0x100 + b).toString(16).slice(1);
+  }
+
+  function getInterpolatedCenters() {
+    const now = performance.now();
+    const rawT = tickMs > 0 ? (now - lastStepTime) / tickMs : 1;
+    const t = easeInOutQuad(Math.min(1, Math.max(0, rawT)));
+    return train.map(function (seg, i) {
+      const start = (prevTrain && prevTrain[i]) ? prevTrain[i] : seg;
+      const gx = lerp(start.x, seg.x, t);
+      const gy = lerp(start.y, seg.y, t);
+      return { cx: gx * CELL + CELL / 2, cy: gy * CELL + CELL / 2 };
+    });
+  }
+
+  function locoRearAnchor(center, direction) {
+    return {
+      x: center.cx - direction.x * CELL * 0.24,
+      y: center.cy - direction.y * CELL * 0.24 - CELL * 0.18
+    };
+  }
+
+  function render() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(gridCanvas, 0, 0);
 
     drawCoal();
 
-    for (let i = train.length - 1; i >= 1; i--) {
-      drawCar(train[i], i);
+    const centers = getInterpolatedCenters();
+
+    ctx.strokeStyle = getCss("--coupling");
+    ctx.lineWidth = 2;
+    for (let i = 1; i < centers.length; i++) {
+      ctx.beginPath();
+      ctx.moveTo(centers[i - 1].cx, centers[i - 1].cy);
+      ctx.lineTo(centers[i].cx, centers[i].cy);
+      ctx.stroke();
     }
-    drawLoco(train[0], dir);
+
+    for (let i = centers.length - 1; i >= 1; i--) {
+      drawCar(centers[i], i);
+    }
+    drawLoco(centers[0], dir);
+
+    if (running) {
+      const now = performance.now();
+      if (now - lastSmokeTime > SMOKE_INTERVAL) {
+        const anchor = locoRearAnchor(centers[0], dir);
+        spawnSmoke(anchor.x, anchor.y);
+        lastSmokeTime = now;
+      }
+    }
+
+    drawSmoke();
+    drawSparks();
   }
 
   function drawCoal() {
@@ -431,37 +594,110 @@
     ctx.fill();
   }
 
-  function drawCar(seg, index) {
-    const pad = 3;
-    const x = seg.x * CELL + pad;
-    const y = seg.y * CELL + pad;
-    const size = CELL - pad * 2;
-    const color = carColors[index % carColors.length];
-
-    ctx.fillStyle = color;
-    roundRect(ctx, x, y, size, size, 5);
-    ctx.fill();
-
-    ctx.fillStyle = "rgba(255,255,255,0.35)";
-    roundRect(ctx, x + size * 0.15, y + size * 0.15, size * 0.7, size * 0.22, 3);
-    ctx.fill();
+  function drawWheels(cx, topY, size) {
+    const wy = topY + size - 1;
+    const wr = size * 0.1;
+    ctx.fillStyle = getCss("--wheel");
+    [-0.28, 0.28].forEach(function (off) {
+      ctx.beginPath();
+      ctx.ellipse(cx + off * size, wy, wr, wr * 0.8, 0, 0, Math.PI * 2);
+      ctx.fill();
+    });
   }
 
-  function drawLoco(seg, direction) {
-    const pad = 2;
-    const x = seg.x * CELL + pad;
-    const y = seg.y * CELL + pad;
+  function drawCar(center, index) {
+    const pad = 3;
     const size = CELL - pad * 2;
+    const x = center.cx - size / 2;
+    const y = center.cy - size / 2;
+    const color = carColors[index % carColors.length];
+    const type = CAR_TYPES[index % CAR_TYPES.length];
+
+    drawWheels(center.cx, y, size);
+    ctx.fillStyle = color;
+
+    if (type === "tanker") {
+      roundRect(ctx, x, y + size * 0.1, size, size * 0.8, size * 0.38);
+      ctx.fill();
+      ctx.strokeStyle = shade(color, -20);
+      ctx.lineWidth = 1.4;
+      [0.32, 0.68].forEach(function (fx) {
+        ctx.beginPath();
+        ctx.moveTo(x + size * fx, y + size * 0.1);
+        ctx.lineTo(x + size * fx, y + size * 0.9);
+        ctx.stroke();
+      });
+      ctx.fillStyle = shade(color, -12);
+      ctx.beginPath();
+      ctx.arc(center.cx, y + size * 0.12, size * 0.1, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (type === "hopper") {
+      roundRect(ctx, x, y, size, size, 5);
+      ctx.fill();
+      ctx.fillStyle = "rgba(0,0,0,0.16)";
+      roundRect(ctx, x + size * 0.12, y + size * 0.14, size * 0.76, size * 0.32, 3);
+      ctx.fill();
+      ctx.fillStyle = getCss("--coal");
+      [0.32, 0.5, 0.68].forEach(function (fx) {
+        ctx.beginPath();
+        ctx.arc(x + size * fx, y + size * 0.27, size * 0.055, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    } else if (type === "boxcar") {
+      roundRect(ctx, x, y, size, size, 5);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(0,0,0,0.16)";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(center.cx, y + size * 0.14);
+      ctx.lineTo(center.cx, y + size * 0.86);
+      ctx.stroke();
+      ctx.fillStyle = "rgba(255,255,255,0.3)";
+      roundRect(ctx, x + size * 0.15, y + size * 0.16, size * 0.7, size * 0.14, 2);
+      ctx.fill();
+    } else {
+      const h = size * 0.6;
+      roundRect(ctx, x, y + size - h, size, h, 4);
+      ctx.fill();
+      ctx.fillStyle = shade(color, -15);
+      roundRect(ctx, x + size * 0.28, y + size * 0.06, size * 0.44, size * 0.44, 3);
+      ctx.fill();
+    }
+  }
+
+  function drawLoco(center, direction) {
+    const pad = 2;
+    const size = CELL - pad * 2;
+    const x = center.cx - size / 2;
+    const y = center.cy - size / 2;
+
+    drawWheels(center.cx, y, size);
 
     ctx.fillStyle = getCss("--loco-body");
-    roundRect(ctx, x, y, size, size, 6);
+    roundRect(ctx, x, y + size * 0.06, size, size * 0.82, 6);
     ctx.fill();
 
-    const cx = x + size / 2;
-    const cy = y + size / 2;
-    const winSize = size * 0.32;
+    const rearX = center.cx - direction.x * size * 0.2;
+    const rearY = center.cy - direction.y * size * 0.2;
+    ctx.fillStyle = getCss("--loco-dark");
+    const roofSize = size * 0.4;
+    roundRect(ctx, rearX - roofSize / 2, rearY - roofSize / 2, roofSize, roofSize, 4);
+    ctx.fill();
+
+    const stackW = size * 0.16;
+    const stackH = size * 0.24;
+    const stackX = center.cx - direction.x * size * 0.28 - stackW / 2;
+    const stackY = y - stackH * 0.25;
+    ctx.fillStyle = getCss("--loco-accent");
+    roundRect(ctx, stackX, stackY, stackW, stackH, 2);
+    ctx.fill();
+
+    const winSize = size * 0.3;
     ctx.fillStyle = getCss("--loco-window");
-    ctx.fillRect(cx - winSize / 2, cy - winSize / 2, winSize, winSize);
+    ctx.fillRect(center.cx - winSize / 2, center.cy - winSize / 2, winSize, winSize);
+    ctx.strokeStyle = getCss("--loco-dark");
+    ctx.lineWidth = 1.3;
+    ctx.strokeRect(center.cx - winSize / 2, center.cy - winSize / 2, winSize, winSize);
 
     ctx.fillStyle = getCss("--loco-dark");
     const triSize = size * 0.38;
@@ -485,6 +721,18 @@
     }
     ctx.closePath();
     ctx.fill();
+
+    const hlX = center.cx + direction.x * (size / 2 + size * 0.2);
+    const hlY = center.cy + direction.y * (size / 2 + size * 0.2);
+    ctx.globalAlpha = 0.3;
+    ctx.fillStyle = getCss("--headlight");
+    ctx.beginPath();
+    ctx.arc(hlX, hlY, size * 0.16, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.beginPath();
+    ctx.arc(hlX, hlY, size * 0.08, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   function roundRect(ctx, x, y, w, h, r) {
@@ -495,6 +743,16 @@
     ctx.arcTo(x, y + h, x, y, r);
     ctx.arcTo(x, y, x + w, y, r);
     ctx.closePath();
+  }
+
+  let lastFrameTime = performance.now();
+  function frameLoop(now) {
+    const dt = Math.min(50, now - lastFrameTime);
+    lastFrameTime = now;
+    updateSparks(dt);
+    updateSmoke(dt);
+    render();
+    requestAnimationFrame(frameLoop);
   }
 
   window.addEventListener("keydown", function (e) {
@@ -519,10 +777,13 @@
   });
 
   train = [{ x: 3, y: 9 }, { x: 2, y: 9 }, { x: 1, y: 9 }];
+  prevTrain = train.map(function (s) { return { x: s.x, y: s.y }; });
   dir = { x: 1, y: 0 };
+  tickMs = BASE_TICK;
+  lastStepTime = performance.now();
   coal = { x: 10, y: 9 };
   updateCarCount();
-  draw();
+  requestAnimationFrame(frameLoop);
 })();
 </script>
 </body>
